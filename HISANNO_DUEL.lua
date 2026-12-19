@@ -1,16 +1,20 @@
 --[[
-	HISANNO DUEL v1.0.0
+	HISANNO DUEL v1.1.0
 	Меню с тремя функциями (галочка вкл / без галочки выкл):
 
 	• Anti Hit  — создаёт под тобой белую платформу (обычный Part):
-	              не даёт провалиться вниз и гасит отлёт (флинг) от ударов.
+	              высота фиксируется при включении и НИКОГДА не опускается
+	              вниз — двигается только по XZ следом за тобой;
+	              не даёт провалиться и гасит отлёт (флинг) от ударов.
 
 	• Auto Hit  — цепляется к спине оппонента, достаёт bat
 	              и спамит кнопку Hit.
 
-	• Auto Load — авто загрузка скрипта: складывает сам себя в autoexec
-	              папку эксплойта и автоматически восстанавливает
-	              активные функции после респавна.
+	• Auto Load — авто загрузка скрипта: ставит сам себя в очередь
+	              телепортов (queue_on_teleport) и кладёт копию в autoexec,
+	              поэтому скрипт сам выполняется после сервер хопа и реджойна.
+	              Настройки всех функций сохраняются (две копии конфига)
+	              и восстанавливаются при следующей загрузке.
 
 	Управление: RightShift / Insert — скрыть или показать меню.
 ]]
@@ -34,7 +38,7 @@ if typeof(getgenv) == "function" then
 	end
 end
 
-local VERSION    = "1.0.0"
+local VERSION    = "1.1.0"
 local SCRIPT_URL = "https://raw.githubusercontent.com/SterlingEngine/HISANNOXYZ/main/HISANNO_DUEL.lua"
 
 -- Состояние переключателей
@@ -55,25 +59,44 @@ end
 ------------------------------------------------------------
 -- Сохранение / восстановление настроек
 ------------------------------------------------------------
+local CONFIG_FILE = "HISANNO_DUEL_config.json"
+
+-- Две копии конфига: рабочая папка эксплойта + autoexec (переживает перезаходы)
+local function getConfigPaths()
+	local paths = { CONFIG_FILE }
+	if typeof(getautoexecfolder) == "function" then
+		local ok, folder = pcall(getautoexecfolder)
+		if ok and type(folder) == "string" then
+			table.insert(paths, folder .. "/" .. CONFIG_FILE)
+		end
+	end
+	return paths
+end
+
 local function saveConfig()
 	if typeof(writefile) ~= "function" then return end
-	pcall(function()
-		writefile("HISANNO_DUEL_config.json", HttpService:JSONEncode(Config))
-	end)
+	local data = HttpService:JSONEncode(Config)
+	for _, path in ipairs(getConfigPaths()) do
+		pcall(function() writefile(path, data) end)
+	end
 end
 
 local function loadConfig()
 	if typeof(readfile) ~= "function" then return end
-	pcall(function()
-		local data = HttpService:JSONDecode(readfile("HISANNO_DUEL_config.json"))
-		if type(data) == "table" then
-			for k, v in pairs(data) do
-				if Config[k] ~= nil and type(v) == "boolean" then
-					Config[k] = v
+	for _, path in ipairs(getConfigPaths()) do
+		local ok, content = pcall(readfile, path)
+		if ok and type(content) == "string" and #content > 0 then
+			local ok2, data = pcall(function() return HttpService:JSONDecode(content) end)
+			if ok2 and type(data) == "table" then
+				for k, v in pairs(data) do
+					if Config[k] ~= nil and type(v) == "boolean" then
+						Config[k] = v
+					end
 				end
+				return -- первый валидный конфиг побеждает
 			end
 		end
-	end)
+	end
 end
 
 loadConfig()
@@ -311,9 +334,14 @@ end))
 local platform     = nil
 local antiHitConn  = nil
 local safePos      = nil
+local platformY    = nil   -- высота платформы: фиксируется один раз и вниз не опускается
 
 local function startAntiHit()
 	if antiHitConn then return end
+
+	local charAtStart = LocalPlayer.Character
+	local rootAtStart = charAtStart and charAtStart:FindFirstChild("HumanoidRootPart")
+	local spawnPos    = rootAtStart and rootAtStart.Position or Vector3.new(0, 50, 0)
 
 	platform = Instance.new("Part")
 	platform.Name       = "HISANNO_DUEL_Platform"
@@ -326,35 +354,40 @@ local function startAntiHit()
 	platform.Size       = Vector3.new(8, 1, 8)
 	platform.TopSurface    = Enum.SurfaceType.Smooth
 	platform.BottomSurface = Enum.SurfaceType.Smooth
+	platform.CFrame     = CFrame.new(spawnPos - Vector3.new(0, 3.5, 0))
 	platform.Parent     = Workspace
 
-	safePos = nil
+	-- высота зафиксирована: в процессе игры платформа вниз не спускается
+	platformY = platform.Position.Y
+	safePos   = nil
 
 	antiHitConn = RunService.Heartbeat:Connect(function()
 		if not running or not Config.AntiHit then return end
+		if not platform or not platformY then return end
 
 		local char = LocalPlayer.Character
 		local root = char and char:FindFirstChild("HumanoidRootPart")
-		if not root or not platform then return end
+		if not root then return end
 
 		local vel = root.AssemblyLinearVelocity
 
 		if vel.Magnitude > 70 then
-			-- ОТЛЁТ (флинг): гасим скорость и возвращаем на последнюю безопасную точку
+			-- ОТЛЁТ (флинг): гасим скорость и возвращаем на уровень платформы
 			root.AssemblyLinearVelocity    = Vector3.zero
 			root.AssemblyAngularVelocity   = Vector3.zero
-			if safePos then
-				local keepRotation = root.CFrame - root.CFrame.Position
-				root.CFrame = CFrame.new(safePos) * keepRotation
-			end
+			local keepRotation = root.CFrame - root.CFrame.Position
+			-- XZ — последней безопасной точки (или текущей), Y — всегда уровень платформы
+			local px = safePos and safePos.X or root.Position.X
+			local pz = safePos and safePos.Z or root.Position.Z
+			root.CFrame = CFrame.new(px, platformY + 3.5, pz) * keepRotation
 		else
 			-- всё спокойно — запоминаем точку, где стоим
 			safePos = root.Position
 		end
 
-		-- платформа строго под ногами (верх Part = уровень ступней)
-		local base = safePos or root.Position
-		platform.CFrame = CFrame.new(base - Vector3.new(0, 3.5, 0))
+		-- платформа движется ТОЛЬКО по XZ следом за тобой;
+		-- по высоте (Y) она остаётся на месте и никогда не опускается
+		platform.CFrame = CFrame.new(root.Position.X, platformY, root.Position.Z)
 	end)
 end
 
@@ -367,7 +400,8 @@ local function stopAntiHit()
 		pcall(function() platform:Destroy() end)
 		platform = nil
 	end
-	safePos = nil
+	safePos   = nil
+	platformY = nil
 end
 
 ------------------------------------------------------------
@@ -570,22 +604,51 @@ local function getAutoExecPath()
 	return nil
 end
 
+-- Код, который выполнится после телепорта / сервер хопа / реджойна
+local function getQueueCode()
+	return "loadstring(game:HttpGet(\"" .. SCRIPT_URL .. "\"))()"
+end
+
+-- Два способа автозагрузки:
+--   1) очередь телепортов (queue_on_teleport) — скрипт сам выполняется
+--      после каждого сервер хопа и реджойна, и после каждой загрузки
+--      заново ставит себя в очередь (цепочка не рвётся);
+--   2) запись в autoexec — выполняется эксплойтом при входе в игру.
 local function installAutoLoad()
+	local parts = {}
+	local okAny = false
+
+	if typeof(queue_on_teleport) == "function" then
+		local ok = pcall(queue_on_teleport, getQueueCode())
+		if ok then
+			table.insert(parts, "очередь телепортов OK")
+			okAny = true
+		else
+			table.insert(parts, "очередь телепортов: ошибка")
+		end
+	else
+		table.insert(parts, "очередь телепортов недоступна")
+	end
+
 	local path = getAutoExecPath()
-	if not path or typeof(writefile) ~= "function" then
-		return false, "эксплойт не поддерживает запись файлов"
+	if path and typeof(writefile) == "function" then
+		local ok, src = pcall(function() return game:HttpGet(SCRIPT_URL) end)
+		if ok and type(src) == "string" and #src > 0 then
+			local ok2, err = pcall(function() writefile(path, src) end)
+			if ok2 then
+				table.insert(parts, "autoexec OK (" .. path .. ")")
+				okAny = true
+			else
+				table.insert(parts, "autoexec: " .. tostring(err))
+			end
+		else
+			table.insert(parts, "autoexec: не удалось скачать скрипт")
+		end
+	else
+		table.insert(parts, "autoexec недоступен")
 	end
 
-	local ok, src = pcall(function() return game:HttpGet(SCRIPT_URL) end)
-	if not ok or type(src) ~= "string" or #src == 0 then
-		return false, "не удалось скачать скрипт"
-	end
-
-	local ok2, err = pcall(function() writefile(path, src) end)
-	if ok2 then
-		return true, "установлен в " .. path
-	end
-	return false, "ошибка записи: " .. tostring(err)
+	return okAny, table.concat(parts, " + ")
 end
 
 local function uninstallAutoLoad()
@@ -594,12 +657,16 @@ local function uninstallAutoLoad()
 	pcall(function() delfile(path) end)
 end
 
--- после респавна поднимаем активные функции заново
+-- Респавн: платформу переставляем под новый спавн (она встаёт точно
+-- под ногами; вниз «в процессе» игры не спускается), а активные
+-- функции поднимаются заново.
 autoLoadConn = addConn(LocalPlayer.CharacterAdded:Connect(function()
-	if not running or not Config.AutoLoad then return end
-	task.wait(1)
+	if not running then return end
+	task.wait(0.5)
+	if not running then return end
 
-	if Config.AntiHit and not antiHitConn then
+	if Config.AntiHit then
+		stopAntiHit()
 		startAntiHit()
 		paintBox(boxAnti, true)
 	end
@@ -607,7 +674,9 @@ autoLoadConn = addConn(LocalPlayer.CharacterAdded:Connect(function()
 		startAutoHit()
 		paintBox(boxAutoHit, true)
 	end
-	print("HISANNO DUEL | Auto Load: функции восстановлены после респавна")
+	if Config.AutoLoad then
+		print("HISANNO DUEL | Auto Load: функции восстановлены после респавна")
+	end
 end))
 
 ------------------------------------------------------------
