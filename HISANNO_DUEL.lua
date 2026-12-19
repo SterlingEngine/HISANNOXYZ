@@ -1,11 +1,12 @@
 --[[
-	HISANNO DUEL v1.1.0
+	HISANNO DUEL v1.2.0
 	Меню с тремя функциями (галочка вкл / без галочки выкл):
 
 	• Anti Hit  — создаёт под тобой белую платформу (обычный Part):
-	              высота фиксируется при включении и НИКОГДА не опускается
-	              вниз — двигается только по XZ следом за тобой;
-	              не даёт провалиться и гасит отлёт (флинг) от ударов.
+	              всегда строго под ногами. Не сползает вниз, когда ты
+	              стоишь на ней или тебя отбросило; сама подстраивается
+	              под твою высоту после спавна/телепорта; если игра
+	              удалила платформу — пересоздаёт её; гасит отлёт (флинг).
 
 	• Auto Hit  — цепляется к спине оппонента, достаёт bat
 	              и спамит кнопку Hit.
@@ -16,12 +17,14 @@
 	              Настройки всех функций сохраняются (две копии конфига)
 	              и восстанавливаются при следующей загрузке.
 
-	Управление: RightShift / Insert — скрыть или показать меню.
+	Управление: RightShift / Insert — скрыть или показать меню;
+	            кнопка «—» в заголовке — свернуть меню (ещё раз — развернуть).
 ]]
 
 local Players          = game:GetService("Players")
 local RunService       = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local TweenService     = game:GetService("TweenService")
 local HttpService      = game:GetService("HttpService")
 local VirtualUser      = game:GetService("VirtualUser")
 local Workspace        = game:GetService("Workspace")
@@ -38,7 +41,7 @@ if typeof(getgenv) == "function" then
 	end
 end
 
-local VERSION    = "1.1.0"
+local VERSION    = "1.2.0"
 local SCRIPT_URL = "https://raw.githubusercontent.com/SterlingEngine/HISANNOXYZ/main/HISANNO_DUEL.lua"
 
 -- Состояние переключателей
@@ -187,19 +190,20 @@ make("TextLabel", {
 	Parent            = header,
 })
 
-local closeBtn = make("TextButton", {
-	Name            = "Close",
+-- Кнопка сворачивания вместо крестика
+local minBtn = make("TextButton", {
+	Name            = "Minimize",
 	Size            = UDim2.new(0, 28, 0, 28),
 	Position        = UDim2.new(1, -36, 0.5, -14),
 	BackgroundColor3 = Color3.fromRGB(38, 38, 50),
 	BorderSizePixel = 0,
-	Text            = "X",
+	Text            = "—",
 	TextColor3      = Color3.fromRGB(200, 200, 210),
 	Font            = Enum.Font.GothamBold,
-	TextSize        = 13,
+	TextSize        = 16,
 	Parent          = header,
 })
-make("UICorner", {CornerRadius = UDim.new(0, 8), Parent = closeBtn})
+make("UICorner", {CornerRadius = UDim.new(0, 8), Parent = minBtn})
 
 -- Список функций ---------------------------------------------
 local content = make("Frame", {
@@ -273,7 +277,7 @@ local boxAutoHit = createRow(2, "Auto Hit")
 local boxAutoLoad = createRow(3, "Auto Load")
 
 -- Подвал ----------------------------------------------------
-make("TextLabel", {
+local footerLabel = make("TextLabel", {
 	Size              = UDim2.new(1, -24, 0, 24),
 	Position          = UDim2.new(0, 12, 0, 218),
 	BackgroundTransparency = 1,
@@ -324,8 +328,23 @@ addConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 end))
 
-addConn(closeBtn.MouseButton1Click:Connect(function()
-	main.Visible = false
+-- Сворачивание меню: кнопка «—» в заголовке -----------------
+local minimized = false
+
+local function setMinimized(min)
+	minimized           = min
+	content.Visible     = not min
+	footerLabel.Visible = not min
+	minBtn.Text = min and "+" or "—"
+	TweenService:Create(
+		main,
+		TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
+		{ Size = UDim2.new(0, 300, 0, min and 48 or 256) }
+	):Play()
+end
+
+addConn(minBtn.MouseButton1Click:Connect(function()
+	setMinimized(not minimized)
 end))
 
 ------------------------------------------------------------
@@ -334,59 +353,102 @@ end))
 local platform     = nil
 local antiHitConn  = nil
 local safePos      = nil
-local platformY    = nil   -- высота платформы: фиксируется один раз и вниз не опускается
+local platformY    = nil   -- текущая высота платформы (правила ниже в heartbeat)
+local lastPlatformPrint = 0
+
+-- Создание/пересоздание платформы точно под ступнями игрока
+local function createPlatformAt(pos)
+	if platform then
+		pcall(function() platform:Destroy() end)
+		platform = nil
+	end
+
+	local p = Instance.new("Part")
+	p.Name          = "HISANNO_DUEL_Platform"
+	p.Anchored      = true
+	p.CanCollide    = true
+	p.CanQuery      = false
+	p.CanTouch      = false
+	p.Material      = Enum.Material.SmoothPlastic
+	p.Color         = Color3.fromRGB(255, 255, 255)   -- обычный белый Part
+	p.Size          = Vector3.new(8, 1, 8)
+	p.TopSurface    = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	p.CFrame        = CFrame.new(pos)
+	p.Parent        = Workspace
+
+	platform  = p
+	platformY = pos.Y
+
+	-- раз в 3 секунды — чтобы видеть в консоли, если игра снова удаляет платформу
+	if os.clock() - lastPlatformPrint > 3 then
+		lastPlatformPrint = os.clock()
+		print("HISANNO DUEL | Anti Hit: платформа установлена (Y=" .. math.floor(pos.Y) .. ")")
+	end
+	return p
+end
 
 local function startAntiHit()
 	if antiHitConn then return end
+	safePos = nil
 
-	local charAtStart = LocalPlayer.Character
-	local rootAtStart = charAtStart and charAtStart:FindFirstChild("HumanoidRootPart")
-	local spawnPos    = rootAtStart and rootAtStart.Position or Vector3.new(0, 50, 0)
-
-	platform = Instance.new("Part")
-	platform.Name       = "HISANNO_DUEL_Platform"
-	platform.Anchored   = true
-	platform.CanCollide = true
-	platform.CanQuery   = false
-	platform.CanTouch   = false
-	platform.Material   = Enum.Material.SmoothPlastic
-	platform.Color      = Color3.fromRGB(255, 255, 255)   -- обычный белый Part
-	platform.Size       = Vector3.new(8, 1, 8)
-	platform.TopSurface    = Enum.SurfaceType.Smooth
-	platform.BottomSurface = Enum.SurfaceType.Smooth
-	platform.CFrame     = CFrame.new(spawnPos - Vector3.new(0, 3.5, 0))
-	platform.Parent     = Workspace
-
-	-- высота зафиксирована: в процессе игры платформа вниз не спускается
-	platformY = platform.Position.Y
-	safePos   = nil
+	local char = LocalPlayer.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then
+		createPlatformAt(root.Position - Vector3.new(0, 3.5, 0))
+	else
+		-- персонажа ещё нет: НЕ ставим платформу в точку (0,50,0) —
+		-- создадим её под ногами в первом кадре, когда персонажь появится
+		platform  = nil
+		platformY = nil
+	end
 
 	antiHitConn = RunService.Heartbeat:Connect(function()
 		if not running or not Config.AntiHit then return end
-		if not platform or not platformY then return end
 
 		local char = LocalPlayer.Character
 		local root = char and char:FindFirstChild("HumanoidRootPart")
 		if not root then return end
 
-		local vel = root.AssemblyLinearVelocity
+		-- самовосстановление: платформы нет или её удалила игра — ставим под ноги
+		if not platform or platform.Parent == nil then
+			createPlatformAt(root.Position - Vector3.new(0, 3.5, 0))
+			safePos = nil
+		end
+		if not platformY then
+			platformY = platform.Position.Y
+		end
 
+		local vel  = root.AssemblyLinearVelocity
+		local feet = root.Position.Y - 3    -- уровень ступней
+		local top  = platformY + 0.5        -- верх платформы
+
+		-- 1) ОТЛЁТ (флинг): гасим скорость и возвращаем на платформу
 		if vel.Magnitude > 70 then
-			-- ОТЛЁТ (флинг): гасим скорость и возвращаем на уровень платформы
 			root.AssemblyLinearVelocity    = Vector3.zero
 			root.AssemblyAngularVelocity   = Vector3.zero
 			local keepRotation = root.CFrame - root.CFrame.Position
-			-- XZ — последней безопасной точки (или текущей), Y — всегда уровень платформы
 			local px = safePos and safePos.X or root.Position.X
 			local pz = safePos and safePos.Z or root.Position.Z
 			root.CFrame = CFrame.new(px, platformY + 3.5, pz) * keepRotation
 		else
-			-- всё спокойно — запоминаем точку, где стоим
 			safePos = root.Position
+
+			-- 2) тебя сильно ВЫШЕ платформы (спавн, телепорт, высокий уступ) —
+			--    поднимаем её, чтобы снова была под ногами
+			if feet > top + 12 then
+				platformY = feet - 0.5
+			-- 3) ты ниже платформы и не падаешь (спавн ниже, включил в воздухе) —
+			--    опускаем её ровно под ноги
+			elseif feet < top - 0.5 and vel.Y > -25 then
+				platformY = feet - 0.5
+			end
+			-- 4) падение (vel.Y <= -25) или обычное стояние: высота НЕ меняется —
+			--    платформа стоит намертво, падающий приземляется на неё
 		end
 
 		-- платформа движется ТОЛЬКО по XZ следом за тобой;
-		-- по высоте (Y) она остаётся на месте и никогда не опускается
+		-- по высоте меняется лишь по правилам 2–3 и никогда не «сползает» вниз сама
 		platform.CFrame = CFrame.new(root.Position.X, platformY, root.Position.Z)
 	end)
 end
@@ -778,4 +840,4 @@ if Config.AutoLoad then
 	end)
 end
 
-print("HISANNO DUEL v" .. VERSION .. " | меню готово — RightShift скрыть/показать")
+print("HISANNO DUEL v" .. VERSION .. " | меню готово — RightShift скрыть/показать, «—» свернуть")
