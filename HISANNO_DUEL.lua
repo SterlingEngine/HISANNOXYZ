@@ -1,5 +1,5 @@
 --[[
-	HISANNO DUEL v1.2.0
+	HISANNO DUEL v1.3.0
 	Меню с тремя функциями (галочка вкл / без галочки выкл):
 
 	• Anti Hit  — создаёт под тобой белую платформу (обычный Part):
@@ -11,11 +11,16 @@
 	• Auto Hit  — цепляется к спине оппонента, достаёт bat
 	              и спамит кнопку Hit.
 
-	• Auto Load — авто загрузка скрипта: ставит сам себя в очередь
-	              телепортов (queue_on_teleport) и кладёт копию в autoexec,
-	              поэтому скрипт сам выполняется после сервер хопа и реджойна.
-	              Настройки всех функций сохраняются (две копии конфига)
-	              и восстанавливаются при следующей загрузке.
+	• Auto Load — авто загрузка скрипта. Быстрый старт при заходе:
+	              в очередь телепортов кладётся СЫРОЙ исходник (без
+	              HttpGet — выполнение сразу при входе, без сети), плюс
+	              копия в autoexec; обновление копии качается фоном и
+	              не задерживает запуск. Настройки всех функций
+	              сохраняются (две копии конфига) и восстанавливаются
+	              при следующей загрузке.
+
+	Меню создаётся сразу в CoreGui — не ждём PlayerGui, окно
+	появляется мгновенно после запуска скрипта.
 
 	Управление: RightShift / Insert — скрыть или показать меню;
 	            кнопка «—» в заголовке — свернуть меню (ещё раз — развернуть).
@@ -130,13 +135,25 @@ local BG_CHECK_OFF = Color3.fromRGB(44, 44, 58)
 ------------------------------------------------------------
 -- Интерфейс меню
 ------------------------------------------------------------
+-- GUI сразу в CoreGui: не ждём PlayerGui (меню появляется мгновенно),
+-- и игра не сможет снести его вместе с очисткой PlayerGui
+local guiParent = game:GetService("CoreGui")
+local okCoreGui = pcall(function()
+	local probe = Instance.new("ScreenGui")
+	probe.Parent = guiParent
+	probe:Destroy()
+end)
+if not okCoreGui then
+	guiParent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
 local gui = make("ScreenGui", {
 	Name            = "HISANNO_DUEL_GUI",
 	ResetOnSpawn    = false,
 	IgnoreGuiInset  = true,
 	DisplayOrder    = 999999,
 	ZIndexBehavior  = Enum.ZIndexBehavior.Sibling,
-	Parent          = LocalPlayer:WaitForChild("PlayerGui"),
+	Parent          = guiParent,
 })
 
 local main = make("Frame", {
@@ -666,48 +683,102 @@ local function getAutoExecPath()
 	return nil
 end
 
--- Код, который выполнится после телепорта / сервер хопа / реджойна
+-- Код по URL — запасной вариант, если исходник недоступен
 local function getQueueCode()
 	return "loadstring(game:HttpGet(\"" .. SCRIPT_URL .. "\"))()"
 end
 
+-- Локальная копия скрипта: читается мгновенно, без сети
+local function readLocalSource(path)
+	if not path or typeof(readfile) ~= "function" then return nil end
+	local ok, content = pcall(readfile, path)
+	if ok and type(content) == "string" and #content > 1000 then
+		return content
+	end
+	return nil
+end
+
+local function downloadSource()
+	local ok, src = pcall(function() return game:HttpGet(SCRIPT_URL) end)
+	if ok and type(src) == "string" and #src > 1000 then
+		return src
+	end
+	return nil
+end
+
 -- Два способа автозагрузки:
 --   1) очередь телепортов (queue_on_teleport) — скрипт сам выполняется
---      после каждого сервер хопа и реджойна, и после каждой загрузки
---      заново ставит себя в очередь (цепочка не рвётся);
+--      после каждого сервер хопа и реджойна. В очередь кладётся СЫРОЙ
+--      исходник, поэтому при заходе НЕ нужен HttpGet — старт сразу,
+--      как только загрузился сервер (и без сетевой задержки);
 --   2) запись в autoexec — выполняется эксплойтом при входе в игру.
 local function installAutoLoad()
 	local parts = {}
 	local okAny = false
+	local path = getAutoExecPath()
 
+	-- локальная копия (если уже есть) — быстрый путь без сети
+	local localSrc = readLocalSource(path)
+
+	-- 1) очередь телепортов: сырой исходник для максимально быстрого старта
 	if typeof(queue_on_teleport) == "function" then
-		local ok = pcall(queue_on_teleport, getQueueCode())
-		if ok then
-			table.insert(parts, "очередь телепортов OK")
+		local queued = false
+		if localSrc then
+			queued = pcall(queue_on_teleport, localSrc)
+		end
+		if not queued then
+			queued = pcall(queue_on_teleport, getQueueCode())
+		end
+		if queued then
+			table.insert(parts, localSrc and "очередь OK (быстрый старт, без сети)" or "очередь OK (по URL)")
 			okAny = true
 		else
-			table.insert(parts, "очередь телепортов: ошибка")
+			table.insert(parts, "очередь: ошибка")
 		end
 	else
-		table.insert(parts, "очередь телепортов недоступна")
+		table.insert(parts, "очередь недоступна")
 	end
 
-	local path = getAutoExecPath()
+	-- 2) autoexec: файл уже есть — не качаем ничего; нет — качаем и пишем
 	if path and typeof(writefile) == "function" then
-		local ok, src = pcall(function() return game:HttpGet(SCRIPT_URL) end)
-		if ok and type(src) == "string" and #src > 0 then
-			local ok2, err = pcall(function() writefile(path, src) end)
-			if ok2 then
-				table.insert(parts, "autoexec OK (" .. path .. ")")
-				okAny = true
-			else
-				table.insert(parts, "autoexec: " .. tostring(err))
-			end
+		if localSrc then
+			table.insert(parts, "autoexec OK")
+			okAny = true
 		else
-			table.insert(parts, "autoexec: не удалось скачать скрипт")
+			local src = downloadSource()
+			if src then
+				local ok2, err = pcall(function() writefile(path, src) end)
+				if ok2 then
+					-- свежий исходник сразу и в очередь
+					if typeof(queue_on_teleport) == "function" then
+						pcall(queue_on_teleport, src)
+					end
+					table.insert(parts, "autoexec OK (скачан)")
+					okAny = true
+				else
+					table.insert(parts, "autoexec: " .. tostring(err))
+				end
+			else
+				table.insert(parts, "autoexec: нет сети")
+			end
 		end
 	else
 		table.insert(parts, "autoexec недоступен")
+	end
+
+	-- 3) фоном сверяем копию с GitHub: если вышло обновление — пишем его
+	--    и кладём в очередь; запуск это НЕ задерживает
+	if path and localSrc and typeof(writefile) == "function" then
+		task.spawn(function()
+			local fresh = downloadSource()
+			if fresh and fresh ~= localSrc then
+				local okW = pcall(function() writefile(path, fresh) end)
+				if okW and typeof(queue_on_teleport) == "function" then
+					pcall(queue_on_teleport, fresh)
+					print("HISANNO DUEL | Auto Load: обновлена копия скрипта")
+				end
+			end
+		end)
 	end
 
 	return okAny, table.concat(parts, " + ")
