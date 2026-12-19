@@ -46,7 +46,7 @@ if typeof(getgenv) == "function" then
 	end
 end
 
-local VERSION    = "1.2.0"
+local VERSION    = "1.3.0"
 local SCRIPT_URL = "https://raw.githubusercontent.com/SterlingEngine/HISANNOXYZ/main/HISANNO_DUEL.lua"
 
 -- Состояние переключателей
